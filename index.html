@@ -553,21 +553,29 @@ var SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZ
 
 async function sbFetch(path, opts) {
   opts = opts || {};
-  var ctrl = new AbortController();
-  var timer = setTimeout(function(){ ctrl.abort(); }, 10000);
-  try {
-    var headers = { 'apikey':SB_KEY, 'Authorization':'Bearer '+SB_KEY, 'Content-Type':'application/json', 'Prefer':opts.prefer||'return=representation' };
-    if (opts.headers) Object.keys(opts.headers).forEach(function(k){ headers[k]=opts.headers[k]; });
-    var fo = { method:opts.method||'GET', headers:headers, signal:ctrl.signal };
-    if (opts.body) fo.body = opts.body;
-    var res = await fetch(SB_URL+'/rest/v1/'+path, fo);
-    if (!res.ok) { var e=await res.text(); throw new Error('HTTP '+res.status+': '+e); }
-    var txt = await res.text();
-    return txt ? JSON.parse(txt) : null;
-  } catch(e) {
-    if (e.name==='AbortError') throw new Error('Timeout — sin respuesta');
-    throw e;
-  } finally { clearTimeout(timer); }
+  var attempts = (opts.method && opts.method!=='GET') ? 1 : 2; // reintenta GET una vez (cold-start de Supabase)
+  var lastErr = null;
+  for(var a=0; a<attempts; a++){
+    var ctrl = new AbortController();
+    var timer = setTimeout(function(){ ctrl.abort(); }, 15000);
+    try {
+      var headers = { 'apikey':SB_KEY, 'Authorization':'Bearer '+SB_KEY, 'Content-Type':'application/json', 'Prefer':opts.prefer||'return=representation' };
+      if (opts.headers) Object.keys(opts.headers).forEach(function(k){ headers[k]=opts.headers[k]; });
+      var fo = { method:opts.method||'GET', headers:headers, signal:ctrl.signal };
+      if (opts.body) fo.body = opts.body;
+      var res = await fetch(SB_URL+'/rest/v1/'+path, fo);
+      if (!res.ok) { var e=await res.text(); throw new Error('HTTP '+res.status+': '+e); }
+      var txt = await res.text();
+      clearTimeout(timer);
+      return txt ? JSON.parse(txt) : null;
+    } catch(e) {
+      clearTimeout(timer);
+      lastErr = (e.name==='AbortError') ? new Error('Timeout — sin respuesta') : e;
+      // si quedan intentos, esperar un poco y reintentar
+      if(a < attempts-1){ await new Promise(function(r){ setTimeout(r, 800); }); }
+    }
+  }
+  throw lastErr;
 }
 
 var db = {
@@ -606,8 +614,14 @@ var db = {
       try{ await sbFetch('stats_jugadora?partido_id=eq.'+pid,{method:'DELETE',prefer:'return=minimal'}); }catch(e){}
       try{ await sbFetch('stats_equipo?partido_id=eq.'+pid,{method:'DELETE',prefer:'return=minimal'}); }catch(e){}
     }
-    if(rj.length) await sbFetch('stats_jugadora',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(rj)});
-    if(re.length) await sbFetch('stats_equipo',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(re)});
+    if(rj.length){
+      try{ await sbFetch('stats_jugadora',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(rj)}); }
+      catch(e){ throw new Error('[stats_jugadora] '+e.message); }
+    }
+    if(re.length){
+      try{ await sbFetch('stats_equipo',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(re)}); }
+      catch(e){ throw new Error('[stats_equipo] '+e.message); }
+    }
   }
 };
 
@@ -1805,8 +1819,9 @@ async function saveMatchResult(){
   // 1. Copia de seguridad LOCAL siempre (sobrevive aunque la BD falle)
   saveStatsBackup(state.partidoId, rj, re);
   // 2. Intentar guardar en BD
+  var saveOk=true;
   try{ await db.saveStats(state.partidoId,rj,re); }
-  catch(e){ showToast('\u26a0\ufe0f Stats en local (sin conexión a BD)'); }
+  catch(e){ saveOk=false; try{ alert('⚠️ No se pudieron guardar las estadísticas en la base de datos.\n\nError: '+e.message); }catch(_){} showToast('\u26a0\ufe0f Stats solo en local'); }
   // 3. Marcar como completado
   try{ await db.updateResult(state.partidoId,state.setsUs,state.setsThem); }catch(e){}
   // 4. Estado local SIEMPRE
@@ -2055,8 +2070,8 @@ async function onConsultaPartidoChange(){
     if(isLive){
       nSets = Object.keys(state.statsBySet).map(function(x){return parseInt(x);}).reduce(function(a,b){return Math.max(a,b);},1);
     } else {
-      var r2 = await db.getStatsP(pid);
-      var rowsForSets = (r2[0]||[]).concat(r2[1]||[]);
+      var rowsForSets=[];
+      try{ var r2 = await db.getStatsP(pid); rowsForSets = (r2[0]||[]).concat(r2[1]||[]); }catch(e){}
       if(!rowsForSets.length){ var bk=loadStatsBackup(pid); if(bk){ rowsForSets=(bk.sj||[]).concat(bk.se||[]); } }
       var allSets = new Set();
       rowsForSets.forEach(function(s){ if(s.set_num) allSets.add(s.set_num); });
@@ -2149,9 +2164,14 @@ async function renderConsultaPartido(){
       var live = buildStatsFromState();
       sj = live.sj; se = live.se;
     } else {
-      var r = await db.getStatsP(pid);
-      sj = r[0]||[]; se = r[1]||[];
-      // Red de seguridad 1: si la BD está vacía pero tenemos los datos en memoria
+      // Lectura de BD tolerante a fallos/timeout
+      var sjr=[], ser=[];
+      try{
+        var r = await db.getStatsP(pid);
+        sjr = r[0]||[]; ser = r[1]||[];
+      }catch(e){ /* timeout o sin conexión → usaremos copia local */ }
+      sj = sjr; se = ser;
+      // Red de seguridad 1: datos en memoria si es el partido actual
       if(!sj.length && state.partidoId===pid && state.stats && Object.keys(state.stats).length){
         var live2 = buildStatsFromState();
         sj = live2.sj; se = live2.se;
@@ -2162,9 +2182,10 @@ async function renderConsultaPartido(){
         if(bk){ sj = bk.sj||[]; se = bk.se||[]; }
       }
     }
-    var co = await db.getConvocatoria(pid);
+    var co = [];
+    try{ co = await db.getConvocatoria(pid) || []; }catch(e){ co = []; }
     var eq = p ? allE.find(function(e){return e.id===p.equipo_id;}) : null;
-    var jugadoras = (co||[]).map(function(row){
+    var jugadoras = (co||[]).filter(function(row){return row.jugadora;}).map(function(row){
       return {jugadora_id:row.jugadora_id, dorsal:row.dorsal||'', nombre:row.jugadora.nombre, alias:row.jugadora.alias||row.jugadora.nombre, posicion:row.jugadora.posicion};
     });
     // Asegurar que TODA jugadora con estadísticas aparece (aunque no esté en convocatoria)
