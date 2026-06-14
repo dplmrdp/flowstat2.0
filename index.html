@@ -1682,7 +1682,7 @@ function updateMatchUI(){
   document.getElementById('m-team-name').textContent = state.teamName;
   document.getElementById('m-rival-name').textContent = state.rivalName;
   document.getElementById('m-set-num').textContent = state.setNum;
-  document.getElementById('serve-us').classList.toggle('active', state.serveTeam==='us');
+  document.getElementById('serve-us').classList.toggle('active', state.serveTeam==='us' || (!!state.currentServer && state.serveTeam!=='them'));
   document.getElementById('serve-them').classList.toggle('active', state.serveTeam==='them');
   // Sincronizar contadores de los botones con el set actual
   var snUI=state.setNum;
@@ -2827,7 +2827,7 @@ function serveStartUs(){
 }
 
 // Elige nuestra sacadora: la 1ª vez del partido pregunta; después alterna automáticamente
-// ── Override manual de la sacadora (corregir un error) ──
+// ── Elegir/corregir manualmente nuestra sacadora ──
 function overrideServer(){
   var lista = (state.modalidad==='playa')
     ? conv.slice()
@@ -2835,8 +2835,8 @@ function overrideServer(){
   if(!lista.length) lista = conv.slice();
   var cont = document.getElementById('serve-who-btns');
   cont.innerHTML='';
-  var ttl=document.querySelector('#modal-serve-who h2'); if(ttl) ttl.textContent='✏️ CORREGIR SACADORA';
-  var pr=document.querySelector('#modal-serve-who p'); if(pr) pr.textContent='Elige quién saca de verdad';
+  var ttl=document.querySelector('#modal-serve-who h2'); if(ttl) ttl.textContent = state.currentServer ? '✏️ CORREGIR SACADORA' : '🏐 ¿QUIÉN SACA?';
+  var pr=document.querySelector('#modal-serve-who p'); if(pr) pr.textContent='Toca la jugadora que saca';
   lista.forEach(function(j){
     var esActual = j.jugadora_id===state.currentServer;
     var btn=document.createElement('button');
@@ -2848,24 +2848,19 @@ function overrideServer(){
       state.currentServer=j.jugadora_id;
       state.lastServer=j.jugadora_id;
       state.serverChosen=true;
-      document.getElementById('serve-us').classList.add('active');
-      document.getElementById('serve-them').classList.remove('active');
-      updateServerRow(); updateStatPanel(); saveLocal();
-      showToast('🏐 Corregido: saca '+(j.alias||j.nombre));
+      document.getElementById('en-juego-bar').style.display='none';
+      updateMatchUI();   // refresco completo de la interfaz
+      saveLocal();
+      showToast('🏐 Saca '+(j.alias||j.nombre));
     };
     cont.appendChild(btn);
   });
   document.getElementById('modal-serve-who').style.display='flex';
 }
 
-// ── Botón "🏐 Nosotras": activa nuestro saque o corrige la sacadora ──
+// ── Botón "🏐 Nosotras": siempre abre el selector para elegir/corregir ──
 function serveUsTap(){
-  if(state.currentServer && state.serveTeam!=='them'){
-    overrideServer();
-    return;
-  }
-  if(state.modalidad==='playa'){ chooseOurServer(); }
-  else { setServe('us'); }
+  overrideServer();
 }
 
 function chooseOurServer(){
