@@ -214,7 +214,7 @@ header{padding:14px 18px 12px;display:flex;align-items:center;justify-content:sp
     </div>
     <div class="setinfo"><div class="setdots" id="m-set-dots"></div></div>
     <div class="servebar">
-      <button class="svbtn" id="serve-us" onclick="setServe('us')">🏐 Nosotras</button>
+      <button class="svbtn" id="serve-us" onclick="serveUsTap()">🏐 Nosotras</button>
       <span class="svlabel">saque</span>
       <button class="svbtn" id="serve-them" onclick="setServe('them')">Ellas 🏐</button>
     </div>
@@ -1301,7 +1301,7 @@ function updateServerRow(){
   if(state.modalidad==='playa'){
     if(state.currentServer){
       var sp = conv.find(function(x){return x.jugadora_id===state.currentServer;});
-      lbl.innerHTML = '🏐 Saca <b style="color:var(--green)">'+(sp?sp.alias||sp.nombre:'—')+'</b> · toca jugadora para registrar';
+      lbl.innerHTML = '🏐 Saca <b style="color:var(--green)">'+(sp?sp.alias||sp.nombre:'—')+'</b> · pulsa 🏐 Nosotras para corregir';
     } else if(state.serveTeam==='them'){
       lbl.innerHTML = 'Saca el rival · toca jugadora para registrar';
     } else {
@@ -1315,7 +1315,7 @@ function updateServerRow(){
     lbl.innerHTML = '🏐 <b style="color:var(--accent)">Toca quién saca</b> y vuelves al registro';
   } else if(state.currentServer){
     var srv = conv.find(function(x){return x.jugadora_id===state.currentServer;});
-    lbl.innerHTML = '🏐 Saca <b style="color:var(--green)">'+(srv?srv.alias||srv.nombre:'—')+'</b> · pulsa 🏐 Nosotras para cambiar';
+    lbl.innerHTML = '🏐 Saca <b style="color:var(--green)">'+(srv?srv.alias||srv.nombre:'—')+'</b> · pulsa 🏐 Nosotras para corregir';
   } else {
     lbl.innerHTML = 'Jugadora activa · <span style="color:var(--border)">mantén para fijar 📌</span>';
   }
@@ -1819,9 +1819,8 @@ async function saveMatchResult(){
   // 1. Copia de seguridad LOCAL siempre (sobrevive aunque la BD falle)
   saveStatsBackup(state.partidoId, rj, re);
   // 2. Intentar guardar en BD
-  var saveOk=true;
   try{ await db.saveStats(state.partidoId,rj,re); }
-  catch(e){ saveOk=false; try{ alert('⚠️ No se pudieron guardar las estadísticas en la base de datos.\n\nError: '+e.message); }catch(_){} showToast('\u26a0\ufe0f Stats solo en local'); }
+  catch(e){ showToast('\u26a0\ufe0f Stats guardadas solo en local'); }
   // 3. Marcar como completado
   try{ await db.updateResult(state.partidoId,state.setsUs,state.setsThem); }catch(e){}
   // 4. Estado local SIEMPRE
@@ -2828,6 +2827,47 @@ function serveStartUs(){
 }
 
 // Elige nuestra sacadora: la 1ª vez del partido pregunta; después alterna automáticamente
+// ── Override manual de la sacadora (corregir un error) ──
+function overrideServer(){
+  var lista = (state.modalidad==='playa')
+    ? conv.slice()
+    : conv.filter(function(j){ return state.onCourt.indexOf(j.jugadora_id)>=0; });
+  if(!lista.length) lista = conv.slice();
+  var cont = document.getElementById('serve-who-btns');
+  cont.innerHTML='';
+  var ttl=document.querySelector('#modal-serve-who h2'); if(ttl) ttl.textContent='✏️ CORREGIR SACADORA';
+  var pr=document.querySelector('#modal-serve-who p'); if(pr) pr.textContent='Elige quién saca de verdad';
+  lista.forEach(function(j){
+    var esActual = j.jugadora_id===state.currentServer;
+    var btn=document.createElement('button');
+    btn.className = esActual?'big-btn':'big-btn sec';
+    btn.textContent='#'+(j.dorsal||'—')+' '+(j.alias||j.nombre)+(esActual?'  ✓':'');
+    btn.onclick=function(){
+      document.getElementById('modal-serve-who').style.display='none';
+      state.serveTeam=null;
+      state.currentServer=j.jugadora_id;
+      state.lastServer=j.jugadora_id;
+      state.serverChosen=true;
+      document.getElementById('serve-us').classList.add('active');
+      document.getElementById('serve-them').classList.remove('active');
+      updateServerRow(); updateStatPanel(); saveLocal();
+      showToast('🏐 Corregido: saca '+(j.alias||j.nombre));
+    };
+    cont.appendChild(btn);
+  });
+  document.getElementById('modal-serve-who').style.display='flex';
+}
+
+// ── Botón "🏐 Nosotras": activa nuestro saque o corrige la sacadora ──
+function serveUsTap(){
+  if(state.currentServer && state.serveTeam!=='them'){
+    overrideServer();
+    return;
+  }
+  if(state.modalidad==='playa'){ chooseOurServer(); }
+  else { setServe('us'); }
+}
+
 function chooseOurServer(){
   state.serveTeam = null;
   if(!state.serverChosen){
@@ -2860,6 +2900,8 @@ function chooseOurServer(){
 function askServeWho(callback){
   var cont = document.getElementById('serve-who-btns');
   cont.innerHTML='';
+  var ttl=document.querySelector('#modal-serve-who h2'); if(ttl) ttl.textContent='🏐 ¿QUIÉN SACA?';
+  var pr=document.querySelector('#modal-serve-who p'); if(pr) pr.textContent='Elige la jugadora que saca';
   conv.forEach(function(j,i){
     var btn=document.createElement('button');
     btn.className = i===0?'big-btn':'big-btn sec';
