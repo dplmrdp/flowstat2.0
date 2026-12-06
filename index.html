@@ -173,6 +173,7 @@ header{padding:14px 18px 12px;display:flex;align-items:center;justify-content:sp
 .msfooter{padding:10px 18px 14px;border-top:1px solid var(--border);flex-shrink:0;display:flex;flex-direction:column;gap:8px}
 .toast{position:fixed;top:132px;left:50%;transform:translateX(-50%) translateY(-10px);background:var(--surface2);border:1px solid var(--border);border-radius:20px;padding:9px 18px;font-size:13px;font-weight:600;opacity:0;transition:all 0.25s;z-index:300;white-space:nowrap;pointer-events:none}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.low{top:auto;bottom:24px}
 ::-webkit-scrollbar{width:3px}::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
 </style>
 </head>
@@ -1246,6 +1247,7 @@ function logStat(type){
     document.getElementById('serve-them').classList.toggle('active', state.serveTeam==='them');
     updateServerRow();
     updateStatPanel();
+    syncOnCourtFromRotation(); renderPlayerSelector();
   }
 
   if(!meta.team && !meta.serve && !state.pinnedPlayer){ state.activePlayer=null; renderPlayerSelector(); }
@@ -1353,6 +1355,7 @@ function setServe(t){
   document.getElementById('serve-us').classList.toggle('active', state.serveTeam==='us');
   document.getElementById('serve-them').classList.toggle('active', state.serveTeam==='them');
   document.getElementById('en-juego-bar').style.display = 'none';
+  syncOnCourtFromRotation(); renderPlayerSelector();
   updateServerRow();
   saveLocal();
 }
@@ -1417,7 +1420,7 @@ function renderPlayerSelector(){
   }
   frontRow.style.display='';
 
-  var rot = state.rotation;
+  var rot = courtView();
   var frontPos = rot.length>=4 ? [rot[3],rot[2],rot[1]] : [];
   var backPos  = rot.length>=6 ? [rot[4],rot[5],rot[0]] : [];
   function makeTile(jid, posNum, container){
@@ -1517,6 +1520,7 @@ function initRotation(courtIds){
     var libJ = conv.find(function(j){ return j.posicion==='libero' && courtIds.includes(j.jugadora_id); });
     if(libJ) state.liberoId = libJ.jugadora_id;
   }
+  courtIds = courtIds.filter(function(id){ return id!==state.liberoId; });
   // Si hay líbero, la rotación son los 6 de campo (sin líbero)
   // El líbero empieza en posición 1 o 5 o 6 según corresponda
   state.rotation = courtIds.slice(0,6);
@@ -1524,38 +1528,27 @@ function initRotation(courtIds){
   syncOnCourtFromRotation();
 }
 
-// Aplicar sustitución del líbero según posición actual
-function applyLibero(){
-  if(!state.liberoId) return;
-  var rot = state.rotation;
-  // Posiciones de segunda línea: índices 0(pos1), 4(pos5), 5(pos6)
-  var backIdx = [0,4,5];
-  // Buscar si hay un central en segunda línea
-  var centralEnSegunda = null, centralIdx = -1;
-  backIdx.forEach(function(idx){
-    var jid = rot[idx];
-    var j = conv.find(function(x){return x.jugadora_id===jid;});
-    if(j && j.posicion==='central'){
-      centralEnSegunda = jid; centralIdx = idx;
-    }
+// ── LÍBERO ──
+// state.rotation = las 6 titulares reales (pos1..pos6), nunca incluye a la líbero.
+// La líbero se superpone: sustituye a la central de segunda línea (pos 5, 6, y pos 1 cuando NO sacamos).
+// Nunca saca ni pasa a primera línea.
+function courtView(){
+  var rot=state.rotation.slice();
+  if(!state.liberoId||rot.length<6){ state.liberoSubId=null; return rot; }
+  // migración de partidos guardados con el formato antiguo (líbero dentro de la rotación)
+  var li=rot.indexOf(state.liberoId);
+  if(li>=0){ if(state.liberoSubId){ state.rotation[li]=state.liberoSubId; rot[li]=state.liberoSubId; } }
+  var weServe = state.serveTeam!=='them';
+  var back=[5,4].concat(weServe?[]:[0]);
+  var sub=null;
+  back.forEach(function(i){
+    var j=getJ(rot[i]);
+    if(!sub && j && j.posicion==='central'){ sub=rot[i]; rot[i]=state.liberoId; }
   });
-  if(centralEnSegunda && centralIdx >= 0){
-    // Líbero entra sustituyendo al central
-    if(state.liberoSubId === null) state.liberoSubId = centralEnSegunda;
-    state.rotation = rot.slice();
-    state.rotation[centralIdx] = state.liberoId;
-  } else {
-    // Central en primera línea → líbero fuera, volver a poner el central que salió
-    if(state.liberoSubId){
-      state.rotation = rot.slice();
-      // Encontrar si el líbero está en la rotación y sacarle
-      var liIdx = state.rotation.indexOf(state.liberoId);
-      if(liIdx >= 0) state.rotation[liIdx] = state.liberoSubId;
-      // Si el central rotó a pos1 para sacar, líbero vuelve a entrar
-      // (esto se maneja en rotate() )
-    }
-  }
+  state.liberoSubId=sub;
+  return rot;
 }
+function applyLibero(){ syncOnCourtFromRotation(); }
 
 // Rotar: dir=1 (recuperar saque, rot estándar) o dir=-1 (rotar atrás)
 function rotate(dir){
@@ -1572,7 +1565,6 @@ function rotate(dir){
     r[5]=r[4]; r[4]=r[3]; r[3]=r[2]; r[2]=r[1]; r[1]=r[0]; r[0]=last;
   }
   state.rotation = r;
-  if(state.liberoId) updateLiberoAfterRotation();
   syncOnCourtFromRotation();
   // La jugadora en pos1 (índice 0) es la sacadora
   state.currentServer = state.rotation[0];
@@ -1580,44 +1572,6 @@ function rotate(dir){
   document.getElementById('serve-us').classList.add('active');
   document.getElementById('serve-them').classList.remove('active');
   saveLocal();
-}
-
-function updateLiberoAfterRotation(){
-  var rot = state.rotation;
-  var backIdx = [0,4,5]; // pos1, pos5, pos6
-  var frontIdx = [1,2,3]; // pos2, pos3, pos4
-  // ¿Hay central en segunda línea? → líbero entra
-  // ¿Hay central en primera línea y líbero en rotación? → líbero sale
-  var lieroEnRot = rot.indexOf(state.liberoId);
-  var subEnRot   = state.liberoSubId ? rot.indexOf(state.liberoSubId) : -1;
-
-  // Buscar central en segunda línea (excluyendo al líbero)
-  var centralBack = -1;
-  backIdx.forEach(function(idx){
-    var j=conv.find(function(x){return x.jugadora_id===rot[idx];});
-    if(j && j.posicion==='central') centralBack=idx;
-  });
-
-  // Buscar si el central sustituido está en primera línea
-  var centralFront = -1;
-  if(state.liberoSubId){
-    frontIdx.forEach(function(idx){
-      if(rot[idx]===state.liberoSubId) centralFront=idx;
-    });
-  }
-
-  if(centralBack>=0){
-    // Central en segunda → líbero entra
-    var newCentral = rot[centralBack];
-    var newRot = rot.slice();
-    newRot[centralBack] = state.liberoId;
-    if(lieroEnRot>=0 && lieroEnRot!==centralBack) newRot[lieroEnRot]=newCentral;
-    state.liberoSubId = newCentral;
-    state.rotation = newRot;
-  } else if(centralFront>=0 && lieroEnRot>=0){
-    // Central en primera línea, líbero fuera (vuelve el central)
-    // No hacer nada aquí, ya está en rotación el central correcto
-  }
 }
 
 function rotateManual(dir){
@@ -1631,10 +1585,7 @@ function rotateManual(dir){
 // Sincronizar onCourt desde rotation (los que están en campo)
 function syncOnCourtFromRotation(){
   if(!state.rotation.length) return;
-  var inCourt = state.rotation.slice();
-  // Añadir líbero si está en rotación actual
-  // (ya está incluido en rotation si applyLibero lo puso)
-  state.onCourt = inCourt.filter(function(id){ return !!id; });
+  state.onCourt = courtView().filter(function(id){ return !!id; });
 }
 
 // ══════════════════════════════════════
@@ -1735,33 +1686,41 @@ function openSub(){
 function closeSub(){ switchScreen('match'); }
 function renderChange(){
   var el=document.getElementById('sub-grid-content');
-  var rot=state.rotation.slice();
-  var bench=conv.filter(function(j){return rot.indexOf(j.jugadora_id)<0 && j.jugadora_id!==state.liberoSubId;});
-  el.innerHTML='<div class="cnote">'+(chgOut?'Sale <b style="color:var(--accent2)">'+benchName(getJ(chgOut))+'</b>. Toca quién entra en su lugar.':'Toca la jugadora que sale.')+'</div>'
-    +courtHTML(rot,-1,chgOut,false,null)
+  var rot=state.rotation.slice(), size7=courtSize()===7&&!!state.liberoId;
+  var bench=conv.filter(function(j){return rot.indexOf(j.jugadora_id)<0 && j.jugadora_id!==state.liberoId;});
+  var outJ=getJ(chgOut), outLib=(chgOut&&chgOut===state.liberoId);
+  var note = chgOut ? 'Sale <b style="color:var(--accent2)">'+benchName(outJ)+'</b>. Toca quién entra'+(outLib?' como líbero.':' en su lugar.') : 'Toca la jugadora que sale.';
+  if(size7 && !chgOut){ var cv=courtView(), sb=getJ(state.liberoSubId); note+=' <span style="color:var(--muted)">Líbero: '+benchName(getJ(state.liberoId))+(sb?' (por '+benchName(sb)+')':' (fuera)')+'</span>'; }
+  el.innerHTML='<div class="cnote">'+note+'</div>'
+    +courtHTML(rot,-1,chgOut,size7,state.liberoId)
     +'<div class="benchlbl">Banquillo</div>'+benchHTML(bench,'data-b');
   Array.prototype.forEach.call(el.querySelectorAll('.slot'),function(n){
-    n.onclick=function(){ var id=rot[+n.getAttribute('data-i')]; chgOut=(chgOut===id)?null:id; renderChange(); };
+    n.onclick=function(){ var i=+n.getAttribute('data-i'); var id=(i===6)?state.liberoId:rot[i]; chgOut=(chgOut===id)?null:id; renderChange(); };
   });
   Array.prototype.forEach.call(el.querySelectorAll('[data-b]'),function(n){
     n.onclick=function(){
       if(!chgOut){ showToast('Toca primero quién sale'); return; }
-      doSwap(chgOut,n.getAttribute('data-b'));
+      var inId=n.getAttribute('data-b'), ji=getJ(inId);
+      if(ji&&ji.posicion==='libero'&&chgOut!==state.liberoId){ showToast('La líbero solo puede entrar como líbero'); return; }
+      doSwap(chgOut,inId);
     };
   });
   var btn=document.getElementById('sub-apply-btn');
   btn.textContent='HECHO'; btn.style.opacity='1';
 }
 function doSwap(outId,inId){
-  var i=state.rotation.indexOf(outId); if(i<0) return;
+  var isLib=(state.liberoId===outId);
+  var i=state.rotation.indexOf(outId); if(i<0&&!isLib) return;
   var snap=snapState(), jo=getJ(outId), ji=getJ(inId);
-  state.rotation[i]=inId;
-  if(state.liberoId===outId) state.liberoId=inId;
-  if(state.currentServer===outId) state.currentServer=inId;   // la sacadora sustituida: la que entra saca desde esa posición
+  if(isLib){ state.liberoId=inId; }
+  else {
+    state.rotation[i]=inId;
+    if(state.currentServer===outId) state.currentServer=inId;
+  }
   if(state.activePlayer===outId) state.activePlayer=null;
   if(state.pinnedPlayer===outId) state.pinnedPlayer=null;
   syncOnCourtFromRotation();
-  state.log.push({type:'sub',meta:{label:'Cambio',point:false,us:false,team:true},playerId:null,
+  state.log.push({type:'sub',meta:{label:isLib?'Cambio líbero':'Cambio',point:false,us:false,team:true},playerId:null,
     player:'sale '+benchName(jo)+' · entra '+benchName(ji),snap:snap,
     scoreUs:state.scoreUs,scoreThem:state.scoreThem,set:state.setNum,
     time:new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})});
@@ -1778,8 +1737,9 @@ function applySub(){
   state.liberoId = size7 ? lineLibero : null;
   state.liberoSubId=null;
   state.startLineup={rot:lineSlots.slice(),lib:size7?lineLibero:null};
-  if(state.liberoId) applyLibero();
   syncOnCourtFromRotation();
+  var hasC=lineSlots.some(function(id){var j=getJ(id);return j&&j.posicion==='central';});
+  if(size7&&!hasC) setTimeout(function(){showToast('Marca a las centrales en la plantilla para que la líbero entre sola');},300);
   state.activePlayer=null; state.pinnedPlayer=null;
   showToast('✅ Alineación set '+state.setNum);
   updateMatchUI();
@@ -1806,6 +1766,7 @@ function updateMatchUI(){
     if(rotBtns) rotBtns.style.display='none';
     if(btnCambio) btnCambio.style.display='none';
   }
+  syncOnCourtFromRotation();
   document.getElementById('m-team-name').textContent = state.teamName;
   document.getElementById('m-rival-name').textContent = state.rivalName;
   document.getElementById('m-set-num').textContent = state.setNum;
@@ -1940,7 +1901,7 @@ function endSetManual(){
 function nextSet(){
   document.getElementById('modal-set-end').style.display='none';
   var cb=document.getElementById('set-continue-btn'); if(cb) cb.remove();
-  var prevCourt = state.onCourt.slice();
+  var prevCourt = state.rotation.slice().concat(state.liberoId?[state.liberoId]:[]);
   state.setNum++; state.scoreUs=0; state.scoreThem=0; state.matchOver=false;
   state.pinnedPlayer=null; state.activePlayer=null; state.serveTeam=null; state.currentServer=null;
   var sn=state.setNum;
@@ -2722,7 +2683,7 @@ function closePicker(){ document.getElementById('modal-picker').style.display='n
 // NAV + TOAST
 // ══════════════════════════════════════
 function switchScreen(n){ document.querySelectorAll('.screen').forEach(function(s){s.classList.remove('active');}); document.getElementById('screen-'+n).classList.add('active'); }
-function showToast(m){ var t=document.getElementById('toast');t.textContent=m;t.classList.add('show');setTimeout(function(){t.classList.remove('show');},2000); }
+function showToast(m){ var t=document.getElementById('toast');t.textContent=m;var sc=document.getElementById('screen-sub');t.classList.toggle('low',!!(sc&&sc.classList.contains('active')));t.classList.add('show');setTimeout(function(){t.classList.remove('show');},2000); }
 
 // ══════════════════════════════════════
 // ARRANQUE
@@ -2988,7 +2949,7 @@ function serveStartUs(){
 function overrideServer(){
   var lista = (state.modalidad==='playa')
     ? conv.slice()
-    : conv.filter(function(j){ return state.onCourt.indexOf(j.jugadora_id)>=0; });
+    : conv.filter(function(j){ return state.onCourt.indexOf(j.jugadora_id)>=0 && j.jugadora_id!==state.liberoId; });
   if(!lista.length) lista = conv.slice();
   var cont = document.getElementById('serve-who-btns');
   cont.innerHTML='';
@@ -3062,7 +3023,7 @@ function askServeWho(callback){
   cont.innerHTML='';
   var ttl=document.querySelector('#modal-serve-who h2'); if(ttl) ttl.textContent='🏐 ¿QUIÉN SACA?';
   var pr=document.querySelector('#modal-serve-who p'); if(pr) pr.textContent='Elige la jugadora que saca';
-  conv.forEach(function(j,i){
+  conv.filter(function(j){return j.jugadora_id!==state.liberoId;}).forEach(function(j,i){
     var btn=document.createElement('button');
     btn.className = i===0?'big-btn':'big-btn sec';
     btn.textContent='#'+(j.dorsal||'—')+' '+(j.alias||j.nombre);
