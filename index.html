@@ -155,6 +155,12 @@ header{padding:14px 18px 12px;display:flex;align-items:center;justify-content:sp
 .tbox{background:var(--surface2);border-radius:10px;padding:9px 5px;text-align:center}
 .tbox .tv{font-family:'Bebas Neue',sans-serif;font-size:24px}.tbox .tk{font-size:9px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin-top:1px}
 .tbox.g .tv{color:var(--green)}.tbox.r .tv{color:var(--accent2)}.tbox.a .tv{color:var(--accent)}.tbox.b .tv{color:var(--blue)}
+.chips{display:flex;gap:6px;padding:8px 14px;overflow-x:auto;flex-shrink:0;background:var(--surface);border-bottom:1px solid var(--border)}
+.chip{flex:0 0 auto;padding:6px 13px;border-radius:16px;border:1px solid var(--border);background:var(--surface2);color:var(--muted);font-size:12px;font-weight:700;cursor:pointer}
+.chip.on{background:var(--accent);border-color:var(--accent);color:#0a0e1a}
+.mgrp{font-size:10px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:var(--muted);margin:14px 2px 6px}
+.card.live{border-color:var(--accent);box-shadow:0 0 0 1px rgba(245,166,35,0.25)}
+.abt.go{background:var(--accent);color:#0a0e1a;border-color:var(--accent);font-size:13px;padding:9px 16px}
 .tabbar{display:flex;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
 .tabi{flex:1;padding:11px;text-align:center;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;transition:all 0.2s}
 .tabi.active{color:var(--accent);border-bottom-color:var(--accent)}
@@ -316,6 +322,7 @@ header{padding:14px 18px 12px;display:flex;align-items:center;justify-content:sp
     <div class="tabi" onclick="switchStatTab('st-players',this)">Jugadoras</div>
     <div class="tabi" onclick="switchStatTab('st-log',this)">Historial</div>
   </div>
+  <div id="st-sets" class="chips"></div>
   <div id="st-team" class="sscroll"></div>
   <div id="st-players" class="sscroll" style="display:none"></div>
   <div id="st-log" class="sscroll" style="display:none"></div>
@@ -840,18 +847,35 @@ function renderJugadoras(){
   });
 }
 
+// Orden y secciones de la lista de partidos: en curso → próximos → finalizados
+function groupedMatches(list){
+  var rank={curso:0,noiniciado:1,finalizado:2};
+  var arr=list.slice().sort(function(a,b){
+    var ra=rank[matchStatus(a)], rb=rank[matchStatus(b)];
+    if(ra!==rb) return ra-rb;
+    var da=new Date(a.fecha), db=new Date(b.fecha);
+    return ra===2 ? db-da : da-db;
+  });
+  return arr;
+}
+var GRP_LBL={curso:'● En curso',noiniciado:'Próximos',finalizado:'Finalizados'};
+function addGroupLabel(el,p,last){
+  var st=matchStatus(p); if(st===last.v) return;
+  last.v=st; var d=document.createElement('div'); d.className='mgrp'; d.textContent=GRP_LBL[st]; el.appendChild(d);
+}
 function renderPartidos(){
   var el=document.getElementById('lista-partidos');
   var indoorP = allP.filter(function(p){ return p.modalidad!=='playa'; });
   if (!indoorP.length){ el.innerHTML='<p style="color:var(--muted);font-size:13px">No hay partidos.</p>'; return; }
-  el.innerHTML='';
-  indoorP.forEach(function(p){
+  el.innerHTML=''; var lastG={v:null};
+  groupedMatches(indoorP).forEach(function(p){
+    addGroupLabel(el,p,lastG);
     var eq=allE.find(function(e){return e.id===p.equipo_id;});
     var fecha=new Date(p.fecha).toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'2-digit'});
     var res=p.completado?(p.sets_ganados+'–'+p.sets_perdidos):(matchStatus(p)==='curso'?'En curso':'—');
     var col=!p.completado?'var(--accent)':p.sets_ganados>p.sets_perdidos?'var(--green)':'var(--accent2)';
     var estado=statusBadge(p);
-    var c=document.createElement('div'); c.className='card';
+    var c=document.createElement('div'); c.className='card'+(matchStatus(p)==='curso'?' live':'');
     c.innerHTML='<div style="display:flex;align-items:center;gap:10px">'
       +'<div style="flex:1"><div class="card-title">vs '+p.rival+'</div>'
       +'<div class="card-sub">'+(eq?eq.nombre:'—')+' · '+fecha+(p.competicion?' · '+p.competicion:'')+'</div>'
@@ -859,7 +883,7 @@ function renderPartidos(){
       +'<div style="font-family:\'Bebas Neue\',sans-serif;font-size:22px;color:'+col+'">'+res+'</div></div>'
       +'<div class="card-actions">'
       +'<button class="abt a" data-a="ept" data-id="'+p.id+'">✏️ Editar</button>'
-      +(!p.completado?'<button class="abt g" data-a="spt" data-id="'+p.id+'">⚡ '+(matchStatus(p)==='curso'?'Continuar':'Iniciar')+'</button>':'')
+      +(!p.completado?'<button class="abt '+(matchStatus(p)==='curso'?'go':'g')+'" data-a="spt" data-id="'+p.id+'">⚡ '+(matchStatus(p)==='curso'?'Continuar':'Iniciar')+'</button>':'')
       +'<button class="abt b" data-a="stpt" data-id="'+p.id+'">📊 Stats</button>'
       +'</div>';
     el.appendChild(c);
@@ -1802,7 +1826,7 @@ function renderSetDots(){
   document.getElementById('m-set-dots').innerHTML = h;
 }
 
-function showStats(){ var b=document.getElementById('set-continue-btn'); if(b)b.remove(); renderStats(); document.getElementById('stats-back-btn').onclick=showMatch; switchScreen('stats'); }
+function showStats(){ var b=document.getElementById('set-continue-btn'); if(b)b.remove(); statSel=0; renderStats(); document.getElementById('stats-back-btn').onclick=showMatch; switchScreen('stats'); }
 function showMatch(){ var b=document.getElementById('set-continue-btn'); if(b)b.remove(); switchScreen('match'); }
 
 // ══════════════════════════════════════
@@ -1973,7 +1997,17 @@ async function finishMatch(){
   setTimeout(function(){ var b=document.getElementById('consulta-body'); if(b) b.appendChild(bk); },400);
 }
 
-function renderStats(setNum){
+var statSel=0;
+function renderStatChips(sel){
+  var el=document.getElementById('st-sets'); if(!el) return;
+  var h='<div class="chip'+(sel?'':' on')+'" data-s="0">Total</div>';
+  for(var n=1;n<=state.setNum;n++) h+='<div class="chip'+(sel===n?' on':'')+'" data-s="'+n+'">Set '+n+'</div>';
+  el.innerHTML=h; el.style.display='flex';
+  Array.prototype.forEach.call(el.querySelectorAll('.chip'),function(c){ c.onclick=function(){ statSel=+c.getAttribute('data-s'); renderStats(statSel||undefined); }; });
+}
+function renderStats(setNum,noChips){
+  if(noChips){ var ch=document.getElementById('st-sets'); if(ch) ch.style.display='none'; }
+  else renderStatChips(setNum||0);
   // Si setNum se pasa, mostrar solo ese set; si no, totales del partido
   var src      = setNum ? (state.statsBySet[setNum]||{}) : state.stats;
   var srcTeam  = setNum ? (state.teamStatsBySet[setNum]||{}) : state.teamStats;
@@ -1984,7 +2018,13 @@ function renderStats(setNum){
   var re=srcTeam.rival_error||0,ge=srcTeam.general_error||0;
   var pts=T.kill+T.ace+T.block+T.tip+re;
   var err=T.serve_error+T.reception_serve_error+T.reception_error+T.attack_error+T.net_fault+T.blockout+ge;
-  var th='<div style="margin-bottom:10px"><div class="stitle">'+titulo+'</div><div class="tgrid">'
+  var th='';
+  if(!noChips && !state.matchOver){
+    th+='<div class="stcard" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px"><span style="font-size:12px;color:var(--muted);font-weight:700">'+state.teamName+'</span>'
+      +'<span style="font-family:\'Bebas Neue\',sans-serif;font-size:26px">'+state.scoreUs+' – '+state.scoreThem+'</span>'
+      +'<span style="font-size:12px;color:var(--muted);font-weight:700">'+state.rivalName+' · Set '+state.setNum+'</span></div>';
+  }
+  th+='<div style="margin-bottom:10px"><div class="stitle">'+titulo+'</div><div class="tgrid">'
     +'<div class="tbox g"><div class="tv">'+pts+'</div><div class="tk">Puntos</div></div>'
     +'<div class="tbox r"><div class="tv">'+err+'</div><div class="tk">Errores</div></div>'
     +'<div class="tbox a"><div class="tv">'+T.kill+'</div><div class="tk">Remates</div></div>'
@@ -2077,7 +2117,7 @@ function renderStats(setNum){
 // Mostrar estadísticas de un set concreto con botón de continuar
 var pendingSetContinue = null;
 function showSetStats(setNum, onContinue, continueLabel){
-  renderStats(setNum);
+  renderStats(setNum,true);
   document.getElementById('stats-back-btn').onclick = function(){ if(onContinue) onContinue(); };
   var existing = document.getElementById('set-continue-btn');
   if(existing) existing.remove();
@@ -2702,14 +2742,15 @@ function renderPlaya(){
   var el = document.getElementById('lista-playa'); if(!el) return;
   var partidos = allP.filter(function(p){ return p.modalidad==='playa'; });
   if(!partidos.length){ el.innerHTML='<p style="color:var(--muted);font-size:13px">No hay partidos de playa.</p>'; return; }
-  el.innerHTML='';
-  partidos.forEach(function(p){
+  el.innerHTML=''; var lastG={v:null};
+  groupedMatches(partidos).forEach(function(p){
+    addGroupLabel(el,p,lastG);
     var eq = allE.find(function(e){return e.id===p.equipo_id;});
     var fecha = new Date(p.fecha).toLocaleDateString('es-ES',{day:'2-digit',month:'short',year:'2-digit'});
     var res = p.completado?(p.sets_ganados+'–'+p.sets_perdidos):(matchStatus(p)==='curso'?'En curso':'—');
     var col = !p.completado?'var(--accent)':p.sets_ganados>p.sets_perdidos?'var(--green)':'var(--accent2)';
     var estado=statusBadge(p);
-    var c = document.createElement('div'); c.className='card';
+    var c = document.createElement('div'); c.className='card'+(matchStatus(p)==='curso'?' live':'');
     c.innerHTML='<div style="display:flex;align-items:center;gap:10px">'
       +'<div style="flex:1"><div class="card-title">🏖️ vs '+p.rival+'</div>'
       +'<div class="card-sub">'+(eq?eq.nombre:'—')+' · '+fecha+(p.competicion?' · '+p.competicion:'')+'</div>'
@@ -2717,7 +2758,7 @@ function renderPlaya(){
       +'<div style="font-family:\'Bebas Neue\',sans-serif;font-size:22px;color:'+col+'">'+res+'</div></div>'
       +'<div class="card-actions">'
       +'<button class="abt a" data-a="epp" data-id="'+p.id+'">✏️ Editar</button>'
-      +(!p.completado?'<button class="abt g" data-a="spp" data-id="'+p.id+'">⚡ '+(matchStatus(p)==='curso'?'Continuar':'Iniciar')+'</button>':'')
+      +(!p.completado?'<button class="abt '+(matchStatus(p)==='curso'?'go':'g')+'" data-a="spp" data-id="'+p.id+'">⚡ '+(matchStatus(p)==='curso'?'Continuar':'Iniciar')+'</button>':'')
       +'<button class="abt b" data-a="stpp" data-id="'+p.id+'">📊 Stats</button>'
       +'</div>';
     el.appendChild(c);
